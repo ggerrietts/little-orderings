@@ -68,7 +68,7 @@ pub async fn create_project(
     tx.commit().await?;
 
     let project: Project = sqlx::query_as(
-        "SELECT id, name, description, status, target_date, created_at, updated_at
+        "SELECT id, name, description, status, version, target_date, created_at, updated_at
          FROM projects WHERE id = ?",
     )
     .bind(project_id)
@@ -86,7 +86,7 @@ pub async fn get_project(
     crate::auth::require_member(&state.pool, project_id, user.id).await?;
 
     let project: Project = sqlx::query_as(
-        "SELECT id, name, description, status, target_date, created_at, updated_at
+        "SELECT id, name, description, status, version, target_date, created_at, updated_at
          FROM projects WHERE id = ?",
     )
     .bind(project_id)
@@ -123,6 +123,20 @@ pub async fn get_project(
     .execute(&state.pool)
     .await?;
 
+    // Presence heartbeat: piggybacks on every open/refresh of this page so
+    // notify_watchers can skip pushing to someone who's clearly still looking
+    // (see docs/superpowers/specs/2026-08-21-concurrent-usage-design.md §5).
+    // Unconditional and separate from the notified_at clear above — a no-op,
+    // not an error, for a user with no project_watches row at all.
+    sqlx::query(
+        "UPDATE project_watches SET last_seen_at = CURRENT_TIMESTAMP
+         WHERE project_id = ? AND user_id = ?",
+    )
+    .bind(project_id)
+    .bind(user.id)
+    .execute(&state.pool)
+    .await?;
+
     Ok(Json(ProjectDetail {
         project,
         milestones,
@@ -146,7 +160,7 @@ pub async fn update_project(
     }
 
     let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
-        "UPDATE projects SET updated_at = CURRENT_TIMESTAMP",
+        "UPDATE projects SET updated_at = CURRENT_TIMESTAMP, version = version + 1",
     );
     if let Some(ref v) = payload.name {
         qb.push(", name = ").push_bind(v);
@@ -165,10 +179,14 @@ pub async fn update_project(
         qb.push(", status = ").push_bind(v.as_str());
     }
     qb.push(" WHERE id = ").push_bind(project_id);
-    qb.build().execute(&state.pool).await?;
+    qb.push(" AND version = ").push_bind(payload.version);
+    let result = qb.build().execute(&state.pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::Conflict("This project was changed by someone else".to_string()));
+    }
 
     let project: Project = sqlx::query_as(
-        "SELECT id, name, description, status, target_date, created_at, updated_at
+        "SELECT id, name, description, status, version, target_date, created_at, updated_at
          FROM projects WHERE id = ?",
     )
     .bind(project_id)
