@@ -12,7 +12,7 @@ vi.mock('../api/client', async (importOriginal) => {
   return {
     ...mod,
     auth: { me: vi.fn() },
-    projects: { get: vi.fn(), listMembers: vi.fn() },
+    projects: { get: vi.fn(), listMembers: vi.fn(), update: vi.fn() },
     tasks: { list: vi.fn() },
     milestones: {},
     watches: { set: vi.fn(), remove: vi.fn() },
@@ -27,7 +27,7 @@ const mockUsers = client.users as Record<string, ReturnType<typeof vi.fn>>
 
 const fakeUser: User = { id: 1, username: 'testuser', email: 'test@example.com', created_at: null }
 const fakeProject: ProjectDetail = {
-  id: 1, name: 'Alpha', description: null, status: 'active',
+  id: 1, name: 'Alpha', description: null, status: 'active', version: 1,
   target_date: null, created_at: null, updated_at: null, milestones: [],
   my_watch_tier: null,
 }
@@ -91,4 +91,23 @@ test('switching view tabs preserves the list view\'s group param', async () => {
   await user.click(screen.getByRole('tab', { name: /^kanban$/i }))
   await user.click(screen.getByRole('tab', { name: /^list$/i }))
   expect(screen.getByRole('tab', { name: /^flat$/i })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('a 409 while archiving shows a dismissible conflict banner', async () => {
+  const user = userEvent.setup()
+  mockProjects.listMembers.mockResolvedValue([
+    { user_id: 1, username: 'testuser', email: 'test@example.com', role: 'owner' },
+  ])
+  mockProjects.update.mockRejectedValueOnce(
+    new client.ApiError(409, 'This project was changed by someone else')
+  )
+
+  renderProject()
+  await waitFor(() => screen.getByText('Alpha'))
+
+  await user.click(screen.getByRole('button', { name: /archive/i }))
+  await waitFor(() => expect(screen.getByText('This project was changed by someone else')).toBeInTheDocument())
+
+  await user.click(screen.getByRole('button', { name: /dismiss/i }))
+  expect(screen.queryByText('This project was changed by someone else')).not.toBeInTheDocument()
 })
