@@ -82,6 +82,12 @@ test('addTask appends to the correct milestone bucket', async () => {
   render(<ProjectProvider projectId={1}><Grabber /></ProjectProvider>)
   await waitFor(() => screen.getByTestId('count'))
 
+  // The post-mutation `refreshAll()` (fire-and-forget) will call
+  // tasksApi.list() again after addTask's optimistic update — reflect the
+  // newly created task so that refetch doesn't clobber the optimistic
+  // state with the stale single-task list used for the initial load.
+  mockTasks.list.mockResolvedValue([task, newTask])
+
   await act(async () => {
     await addTaskFn!({ title: 'New', milestone_id: 10 })
   })
@@ -90,7 +96,15 @@ test('addTask appends to the correct milestone bucket', async () => {
 })
 
 test('updateProject calls projects.update and merges the result without losing milestones', async () => {
-  mockProjects.get.mockResolvedValue(project)
+  // The post-mutation `refreshAll()` (fire-and-forget) will call
+  // projectsApi.get() again after updateProject's optimistic update —
+  // return the original (active) project for the initial load, then the
+  // archived version for the refetch, so that call doesn't clobber the
+  // optimistic state with stale data.
+  mockProjects.get.mockResolvedValueOnce(project).mockResolvedValue({
+    id: 1, name: 'Proj', description: null, status: 'archived', version: 2,
+    target_date: null, created_at: null, updated_at: null, milestones: [milestone],
+  })
   mockProjects.listMembers.mockResolvedValue(members)
   mockTasks.list.mockResolvedValue([task])
   mockProjects.update.mockResolvedValue({
@@ -154,4 +168,34 @@ test('a 409 on updateTask discards the draft, refetches, and surfaces a message'
 
   await waitFor(() => expect(screen.getByTestId('title')).toHaveTextContent('Changed elsewhere'))
   expect(conflictMessage).toBe('This task was changed by someone else')
+})
+
+test('background refresh polls every 45 seconds while the tab is visible', async () => {
+  mockProjects.get.mockResolvedValue(project)
+  mockProjects.listMembers.mockResolvedValue(members)
+  mockTasks.list.mockResolvedValue([task])
+
+  // Fake timers must be installed *before* the provider mounts. A
+  // `setInterval` call made while real timers are active schedules a genuine
+  // OS-level timer that `vi.advanceTimersByTime` can never affect, no matter
+  // when fake timers are installed afterward (verified directly: an interval
+  // created pre-install is not advanced by a post-install `tick()`). This
+  // mirrors the already-working pattern in versionWatch.test.ts, which also
+  // installs fake timers before `watch.start()` for the same interval shape.
+  //
+  // RTL's `waitFor` polls via a real `setInterval` and does not recognize
+  // vitest's fake timers, so it hangs indefinitely once fake timers are
+  // active (also verified directly). Use `vi.waitFor` instead, which is
+  // fake-timer aware, exactly as versionWatch.test.ts does.
+  vi.useFakeTimers()
+  render(<ProjectProvider projectId={1}><TestConsumer /></ProjectProvider>)
+  await vi.waitFor(() => expect(screen.getByTestId('project-name')).toHaveTextContent('Proj'))
+
+  const callsBefore = mockTasks.list.mock.calls.length
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(45_000)
+  })
+  expect(mockTasks.list.mock.calls.length).toBe(callsBefore + 1)
+
+  vi.useRealTimers()
 })
