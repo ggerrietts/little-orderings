@@ -95,7 +95,7 @@ pub async fn get_project(
     .ok_or(AppError::NotFound)?;
 
     let milestones: Vec<MilestoneSummary> = sqlx::query_as(
-        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order,
+        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order, m.version,
                 (SELECT COUNT(*) FROM tasks WHERE milestone_id = m.id) as task_count
          FROM milestones m
          WHERE m.project_id = ?
@@ -356,5 +356,57 @@ mod tests {
     #[test]
     fn status_change_requires_owner_false_when_status_absent() {
         assert!(!status_change_requires_owner(&None::<ProjectStatus>));
+    }
+
+    async fn seed_project_with_milestone(pool: &sqlx::SqlitePool) -> i64 {
+        sqlx::query(
+            "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'alice', 'alice@example.com', 'hash')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (1, 'Test Project')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_members (project_id, user_id, role) VALUES (1, 1, 'owner')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO milestones (id, project_id, name, sort_order) VALUES (1, 1, 'M1', 1000)")
+            .execute(pool)
+            .await
+            .unwrap();
+        1
+    }
+
+    /// `MilestoneSummary` carries a `version` column; a milestone query that
+    /// omits it fails at runtime with `ColumnNotFound` (sqlx::FromRow resolves
+    /// by name), turning every project-with-milestones fetch into a 500.
+    #[tokio::test]
+    async fn get_project_succeeds_when_project_has_a_milestone() {
+        let pool = crate::db::test_pool().await;
+        let project_id = seed_project_with_milestone(&pool).await;
+        let state = crate::AppState { pool: pool.clone() };
+        let user = crate::models::User {
+            id: 1,
+            username: "alice".to_string(),
+            email: "alice@example.com".to_string(),
+            password_hash: "hash".to_string(),
+            created_at: None,
+        };
+
+        let result = get_project(
+            crate::auth::AuthUser(user),
+            axum::extract::State(state),
+            axum::extract::Path(project_id),
+        )
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "get_project should succeed for a project with a milestone, got {:?}",
+            result.err()
+        );
     }
 }
