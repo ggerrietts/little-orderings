@@ -27,7 +27,7 @@ async fn get_full_task(
 ) -> Result<TaskWithAssignees, AppError> {
     let task: Task = sqlx::query_as(
         "SELECT id, project_id, milestone_id, title, description, status, priority,
-                due_date, sort_order, created_by, created_at, updated_at
+                due_date, sort_order, version, created_by, created_at, updated_at
          FROM tasks WHERE id = ?",
     )
     .bind(task_id)
@@ -58,7 +58,7 @@ pub async fn list_tasks(
 
     let tasks: Vec<Task> = sqlx::query_as(
         "SELECT id, project_id, milestone_id, title, description, status, priority,
-                due_date, sort_order, created_by, created_at, updated_at
+                due_date, sort_order, version, created_by, created_at, updated_at
          FROM tasks WHERE project_id = ? ORDER BY sort_order, id",
     )
     .bind(project_id)
@@ -129,7 +129,7 @@ pub async fn create_task(
     let mut tx = state.pool.begin().await?;
 
     let (next_order,): (i64,) = sqlx::query_as(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM tasks WHERE project_id = ?",
+        "SELECT COALESCE(MAX(sort_order), 0) + 1000 FROM tasks WHERE project_id = ?",
     )
     .bind(project_id)
     .fetch_one(&mut *tx)
@@ -190,7 +190,7 @@ pub async fn update_task(
         .await?;
 
     let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
-        "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP",
+        "UPDATE tasks SET updated_at = CURRENT_TIMESTAMP, version = version + 1",
     );
     if let Some(ref v) = payload.title {
         qb.push(", title = ").push_bind(v);
@@ -217,7 +217,11 @@ pub async fn update_task(
         Patch::Missing => {}
     }
     qb.push(" WHERE id = ").push_bind(task_id);
-    qb.build().execute(&state.pool).await?;
+    qb.push(" AND version = ").push_bind(payload.version);
+    let result = qb.build().execute(&state.pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::Conflict("This task was changed by someone else".to_string()));
+    }
 
     let became_done = old_status != "done"
         && matches!(payload.status, Some(crate::models::TaskStatus::Done));
@@ -314,8 +318,8 @@ pub async fn reorder_task(
     let mut tx = state.pool.begin().await?;
 
     // The sibling set this reorder operates on, ordered by current
-    // sort_order, INCLUDING the moved task's own row (its current
-    // sort_order is one of the "slots" we redistribute below).
+    // sort_order, INCLUDING the moved task's own row — its current rank is
+    // one of the neighbor values read below before deciding its new one.
     //
     // Flat mode (scoped=false) scopes to the whole project. Scoped mode
     // (scoped=true) scopes to every task sharing this task's own current
@@ -360,37 +364,133 @@ pub async fn reorder_task(
         .await?
     };
 
-    let slots: Vec<i64> = siblings.iter().map(|(_, so)| *so).collect();
-    let mut ids: Vec<i64> = siblings
+    let old_rank: HashMap<i64, i64> = siblings.iter().cloned().collect();
+    let mut ordered_ids: Vec<i64> = siblings
         .iter()
         .map(|(id, _)| *id)
         .filter(|id| *id != task_id)
         .collect();
 
-    let pos = (payload.sort_order.max(0) as usize).min(ids.len());
-    ids.insert(pos, task_id);
+    let pos = (payload.sort_order.max(0) as usize).min(ordered_ids.len());
+    ordered_ids.insert(pos, task_id);
 
-    // Reassign the SAME set of slot values to the new order — not a fresh
-    // 0..N. This is what keeps every task outside this scope completely
-    // undisturbed, both in stored value and in order relative to anything
-    // else in the project.
-    for (slot, id) in slots.iter().zip(ids.iter()) {
-        sqlx::query("UPDATE tasks SET sort_order = ? WHERE id = ?")
-            .bind(slot)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    // Neighbor ranks around the newly-inserted position, read from the OLD
+    // (pre-write) values — safe, since the common case below writes only
+    // the moved row.
+    let before_rank = if pos > 0 { Some(old_rank[&ordered_ids[pos - 1]]) } else { None };
+    let after_rank = if pos + 1 < ordered_ids.len() { Some(old_rank[&ordered_ids[pos + 1]]) } else { None };
+
+    let affected_ids: Vec<i64> = match crate::ranking::midpoint_rank(before_rank, after_rank) {
+        Some(rank) => {
+            // Common case: exactly one row written. Never touches `version` —
+            // reordering can never conflict with a concurrent content edit.
+            sqlx::query("UPDATE tasks SET sort_order = ? WHERE id = ?")
+                .bind(rank)
+                .bind(task_id)
+                .execute(&mut *tx)
+                .await?;
+            vec![task_id]
+        }
+        None => {
+            // Rare: no rank space left between these neighbors. Renumber the
+            // whole scope with fresh, gapped ranks in this same transaction.
+            for (i, id) in ordered_ids.iter().enumerate() {
+                let rank = (i as i64 + 1) * crate::ranking::RANK_GAP;
+                sqlx::query("UPDATE tasks SET sort_order = ? WHERE id = ?")
+                    .bind(rank)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            ordered_ids.clone()
+        }
+    };
 
     tx.commit().await?;
 
-    // Return every task whose sort_order may have changed, not just the
-    // moved one, so the frontend can update them all in local state
-    // without a refetch (matches how reorder_milestone already returns
-    // every milestone in the project after a move).
-    let mut affected: Vec<TaskWithAssignees> = Vec::with_capacity(ids.len());
-    for id in &ids {
+    // Return every task actually touched — usually just the one moved,
+    // occasionally the whole rebalanced scope — so the frontend can update
+    // local state without a full refetch.
+    let mut affected: Vec<TaskWithAssignees> = Vec::with_capacity(affected_ids.len());
+    for id in &affected_ids {
         affected.push(get_full_task(&state.pool, *id).await?);
     }
     Ok(Json(affected))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::Patch;
+
+    async fn seed_task(pool: &sqlx::SqlitePool) -> i64 {
+        sqlx::query(
+            "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'alice', 'alice@example.com', 'hash')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (1, 'Test Project')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_members (project_id, user_id, role) VALUES (1, 1, 'owner')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tasks (id, project_id, title, created_by) VALUES (1, 1, 'Task', 1)")
+            .execute(pool)
+            .await
+            .unwrap();
+        1
+    }
+
+    fn update_with_version(version: i64) -> UpdateTaskRequest {
+        UpdateTaskRequest {
+            title: Some("Renamed".to_string()),
+            description: Patch::Missing,
+            status: None,
+            priority: None,
+            due_date: Patch::Missing,
+            milestone_id: Patch::Missing,
+            version,
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_version_is_rejected_with_conflict() {
+        let pool = crate::db::test_pool().await;
+        let task_id = seed_task(&pool).await;
+        let state = crate::AppState { pool: pool.clone() };
+        let user = crate::models::User {
+            id: 1,
+            username: "alice".to_string(),
+            email: "alice@example.com".to_string(),
+            password_hash: "hash".to_string(),
+            created_at: None,
+        };
+
+        let first = update_task(
+            crate::auth::AuthUser(user.clone()),
+            axum::extract::State(state.clone()),
+            axum::extract::Path(task_id),
+            axum::Json(update_with_version(1)),
+        )
+        .await;
+        assert!(first.is_ok(), "first update at the correct version should succeed");
+
+        // The task is now at version 2 — resubmitting version 1 must conflict.
+        let second = update_task(
+            crate::auth::AuthUser(user),
+            axum::extract::State(state),
+            axum::extract::Path(task_id),
+            axum::Json(update_with_version(1)),
+        )
+        .await;
+        assert!(
+            matches!(second, Err(crate::error::AppError::Conflict(_))),
+            "resubmitting a stale version must be rejected with Conflict, got {:?}",
+            second.err()
+        );
+    }
 }

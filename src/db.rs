@@ -25,3 +25,15 @@ pub async fn init() -> SqlitePool {
 
     pool
 }
+
+#[cfg(test)]
+pub async fn test_pool() -> SqlitePool {
+    let pool = SqlitePool::connect("sqlite::memory:")
+        .await
+        .expect("failed to open in-memory sqlite pool");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("failed to run migrations");
+    pool
+}
