@@ -392,9 +392,43 @@ pub async fn reorder_task(
             vec![task_id]
         }
         None => {
-            // Rare: no rank space left between these neighbors. Renumber the
-            // whole scope with fresh, gapped ranks in this same transaction.
-            for (i, id) in ordered_ids.iter().enumerate() {
+            // Rare: no rank space left for the moved task within its scope.
+            // Renumbering only the scope would abandon every out-of-scope
+            // task's relative order — a correctness regression from the
+            // pre-fractional-rank behavior, which always kept everything
+            // outside the reorder's scope completely undisturbed. Instead,
+            // rebalance the WHOLE PROJECT: take its current global order,
+            // replace the scope's occupants of their existing slots with the
+            // new scope order (every non-scope task keeps its exact relative
+            // position), then assign fresh gapped ranks to everyone.
+            //
+            // In flat mode `ordered_ids` already IS the whole project, so
+            // this reduces to renumbering `ordered_ids` in order, exactly as
+            // before.
+            let global: Vec<(i64, i64)> = sqlx::query_as(
+                "SELECT id, sort_order FROM tasks WHERE project_id = ? ORDER BY sort_order, id",
+            )
+            .bind(project_id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            let scope_ids: std::collections::HashSet<i64> = ordered_ids.iter().cloned().collect();
+            let mut new_scope_order = ordered_ids.iter();
+            let full_order: Vec<i64> = global
+                .iter()
+                .map(|(id, _)| *id)
+                .map(|id| {
+                    if scope_ids.contains(&id) {
+                        *new_scope_order
+                            .next()
+                            .expect("scope slot count in global order matches ordered_ids length")
+                    } else {
+                        id
+                    }
+                })
+                .collect();
+
+            for (i, id) in full_order.iter().enumerate() {
                 let rank = (i as i64 + 1) * crate::ranking::RANK_GAP;
                 sqlx::query("UPDATE tasks SET sort_order = ? WHERE id = ?")
                     .bind(rank)
@@ -402,7 +436,7 @@ pub async fn reorder_task(
                     .execute(&mut *tx)
                     .await?;
             }
-            ordered_ids.clone()
+            full_order
         }
     };
 
@@ -443,6 +477,90 @@ mod tests {
             .await
             .unwrap();
         1
+    }
+
+    async fn seed_scoped_rebalance_scenario(pool: &sqlx::SqlitePool) -> (i64, i64) {
+        sqlx::query(
+            "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'alice', 'alice@example.com', 'hash')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (1, 'Test Project')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_members (project_id, user_id, role) VALUES (1, 1, 'owner')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO milestones (id, project_id, name, sort_order) VALUES (1, 1, 'M', 1000)")
+            .execute(pool)
+            .await
+            .unwrap();
+        // A (id 10) and B (id 11) share milestone 1, with adjacent ranks
+        // (no room between them — forces the rebalance fallback on any
+        // reorder between them). O (id 12) has no milestone and sits
+        // after both in the current global order.
+        sqlx::query("INSERT INTO tasks (id, project_id, milestone_id, title, created_by, sort_order) VALUES (10, 1, 1, 'A', 1, 1)")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tasks (id, project_id, milestone_id, title, created_by, sort_order) VALUES (11, 1, 1, 'B', 1, 2)")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tasks (id, project_id, milestone_id, title, created_by, sort_order) VALUES (12, 1, NULL, 'O', 1, 3)")
+            .execute(pool)
+            .await
+            .unwrap();
+        (1, 11) // (project_id, moved task id = B)
+    }
+
+    #[tokio::test]
+    async fn scoped_rebalance_preserves_out_of_scope_task_relative_order() {
+        let pool = crate::db::test_pool().await;
+        let (project_id, task_id) = seed_scoped_rebalance_scenario(&pool).await;
+        let state = crate::AppState { pool: pool.clone() };
+        let user = crate::models::User {
+            id: 1,
+            username: "alice".to_string(),
+            email: "alice@example.com".to_string(),
+            password_hash: "hash".to_string(),
+            created_at: None,
+        };
+
+        // Move B (id 11) to the front of its milestone's scope. A and B are
+        // adjacent ranks (1, 2) with no room between them, so this forces
+        // the rebalance fallback.
+        let result = reorder_task(
+            crate::auth::AuthUser(user),
+            axum::extract::State(state),
+            axum::extract::Path(task_id),
+            axum::Json(ReorderTaskRequest { sort_order: 0, scoped: true }),
+        )
+        .await;
+        assert!(result.is_ok(), "reorder should succeed, got {:?}", result.err());
+
+        let final_order: Vec<(i64,)> =
+            sqlx::query_as("SELECT id FROM tasks WHERE project_id = ? ORDER BY sort_order, id")
+                .bind(project_id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let ids: Vec<i64> = final_order.into_iter().map(|(id,)| id).collect();
+
+        // B moved to the front of its scope (now before A), and O — which
+        // was NOT part of the reorder — must still come after BOTH A and B,
+        // exactly as it did before this reorder (it was last in the
+        // project's global order, and must remain last).
+        assert_eq!(
+            ids,
+            vec![11, 10, 12],
+            "out-of-scope task O (id 12) must stay last, not jump to the front \
+             just because the rebalanced scope's fresh ranks happen to be \
+             larger than O's old rank"
+        );
     }
 
     fn update_with_version(version: i64) -> UpdateTaskRequest {
