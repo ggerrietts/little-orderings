@@ -20,15 +20,15 @@ const mockTasks = client.tasks as Record<string, ReturnType<typeof vi.fn>>
 
 const milestone: MilestoneSummary = {
   id: 10, name: 'M1', description: null, status: 'open',
-  target_date: null, due_date: null, sort_order: 0, task_count: 1,
+  target_date: null, due_date: null, sort_order: 0, version: 1, task_count: 1,
 }
 const task: TaskWithAssignees = {
   id: 100, milestone_id: 10, title: 'Do thing', description: null,
-  status: 'todo', priority: 'normal', due_date: null, sort_order: 0,
+  status: 'todo', priority: 'normal', due_date: null, sort_order: 0, version: 1,
   created_by: 1, created_at: null, updated_at: null, assignees: [],
 }
 const project: ProjectDetail = {
-  id: 1, name: 'Proj', description: null, status: 'active',
+  id: 1, name: 'Proj', description: null, status: 'active', version: 1,
   target_date: null, created_at: null, updated_at: null, milestones: [milestone],
 }
 const members: ProjectMember[] = [
@@ -94,7 +94,7 @@ test('updateProject calls projects.update and merges the result without losing m
   mockProjects.listMembers.mockResolvedValue(members)
   mockTasks.list.mockResolvedValue([task])
   mockProjects.update.mockResolvedValue({
-    id: 1, name: 'Proj', description: null, status: 'archived',
+    id: 1, name: 'Proj', description: null, status: 'archived', version: 2,
     target_date: null, created_at: null, updated_at: null,
   })
 
@@ -118,6 +118,40 @@ test('updateProject calls projects.update and merges the result without losing m
   })
 
   await waitFor(() => expect(screen.getByTestId('status')).toHaveTextContent('archived'))
-  expect(mockProjects.update).toHaveBeenCalledWith(1, { status: 'archived' })
+  expect(mockProjects.update).toHaveBeenCalledWith(1, { status: 'archived', version: 1 })
   expect(screen.getByTestId('milestone-count')).toHaveTextContent('1')
+})
+
+test('a 409 on updateTask discards the draft, refetches, and surfaces a message', async () => {
+  mockProjects.get.mockResolvedValue(project)
+  mockProjects.listMembers.mockResolvedValue(members)
+  mockTasks.list.mockResolvedValueOnce([task])
+
+  const { ApiError } = await import('../api/client')
+  mockTasks.update.mockRejectedValueOnce(new ApiError(409, 'This task was changed by someone else'))
+
+  const refreshedTask: TaskWithAssignees = { ...task, title: 'Changed elsewhere', version: 2 }
+  mockProjects.get.mockResolvedValueOnce(project)
+  mockTasks.list.mockResolvedValueOnce([refreshedTask])
+
+  let updateTaskFn: ((id: number, input: Omit<client.UpdateTaskInput, 'version'>) => Promise<void>) | undefined
+  let conflictMessage: string | null = null
+
+  function Grabber() {
+    const ctx = useProject()
+    updateTaskFn = ctx.updateTask
+    conflictMessage = ctx.conflictMessage
+    if (ctx.loading) return <div>loading</div>
+    return <div data-testid="title">{ctx.tasks.find(t => t.id === 100)?.title}</div>
+  }
+
+  render(<ProjectProvider projectId={1}><Grabber /></ProjectProvider>)
+  await waitFor(() => screen.getByTestId('title'))
+
+  await act(async () => {
+    await updateTaskFn!(100, { title: 'My stale edit' })
+  })
+
+  await waitFor(() => expect(screen.getByTestId('title')).toHaveTextContent('Changed elsewhere'))
+  expect(conflictMessage).toBe('This task was changed by someone else')
 })

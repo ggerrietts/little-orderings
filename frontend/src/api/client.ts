@@ -63,6 +63,7 @@ export type UpdateProjectInput = {
   description?: string | null;
   target_date?: string | null;
   status?: 'active' | 'archived';
+  version: number;
 };
 
 export const projects = {
@@ -153,6 +154,7 @@ export type UpdateMilestoneInput = {
   status?: 'open' | 'in_progress' | 'done' | 'cancelled';
   target_date?: string | null;
   due_date?: string | null;
+  version: number;
 };
 
 export const milestones = {
@@ -197,6 +199,7 @@ export type UpdateTaskInput = {
   priority?: 'low' | 'normal' | 'high' | 'urgent';
   due_date?: string | null;
   milestone_id?: number | null;
+  version: number;
 };
 
 export const tasks = {

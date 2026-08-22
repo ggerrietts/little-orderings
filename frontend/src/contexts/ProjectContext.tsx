@@ -1,5 +1,5 @@
-import { createContext, useContext, useEffect, useState } from 'react'
-import { projects as projectsApi, milestones as milestonesApi, tasks as tasksApi } from '../api/client'
+import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { projects as projectsApi, milestones as milestonesApi, tasks as tasksApi, ApiError } from '../api/client'
 import type { CreateMilestoneInput, UpdateMilestoneInput, CreateTaskInput, UpdateTaskInput, UpdateProjectInput } from '../api/client'
 import type { ProjectDetail, MilestoneSummary, TaskWithAssignees, ProjectMember } from '../types'
 
@@ -10,15 +10,17 @@ interface ProjectContextType {
   tasks: TaskWithAssignees[]
   members: ProjectMember[]
   loading: boolean
+  conflictMessage: string | null
+  dismissConflict: () => void
   selectedTaskId: number | null
   setSelectedTaskId: (id: number | null) => void
-  updateProject: (input: UpdateProjectInput) => Promise<void>
+  updateProject: (input: Omit<UpdateProjectInput, 'version'>) => Promise<void>
   addMilestone: (input: CreateMilestoneInput) => Promise<void>
-  updateMilestone: (id: number, input: UpdateMilestoneInput) => Promise<void>
+  updateMilestone: (id: number, input: Omit<UpdateMilestoneInput, 'version'>) => Promise<void>
   deleteMilestone: (id: number) => Promise<void>
   reorderMilestone: (id: number, sortOrder: number) => Promise<void>
   addTask: (input: CreateTaskInput) => Promise<void>
-  updateTask: (id: number, input: UpdateTaskInput) => Promise<void>
+  updateTask: (id: number, input: Omit<UpdateTaskInput, 'version'>) => Promise<void>
   deleteTask: (id: number) => Promise<void>
   reorderTask: (id: number, sortOrder: number, scoped: boolean) => Promise<void>
   assignUser: (taskId: number, userId: number) => Promise<void>
@@ -44,22 +46,41 @@ export function ProjectProvider({
   const [loading, setLoading] = useState(true)
   const [selectedTaskId, setSelectedTaskId] = useState<number | null>(null)
 
-  useEffect(() => {
-    Promise.all([
+  const [conflictMessage, setConflictMessage] = useState<string | null>(null)
+
+  const refreshAll = useCallback(async () => {
+    const [proj, mems, taskList] = await Promise.all([
       projectsApi.get(projectId),
       projectsApi.listMembers(projectId),
       tasksApi.list(projectId),
-    ]).then(([proj, mems, taskList]) => {
-      setProject(proj)
-      setMembers(mems)
-      setMilestones(proj.milestones)
-      setTasks(taskList)
-    }).finally(() => setLoading(false))
+    ])
+    setProject(proj)
+    setMembers(mems)
+    setMilestones(proj.milestones)
+    setTasks(taskList)
   }, [projectId])
 
-  async function updateProject(input: UpdateProjectInput) {
-    const updated = await projectsApi.update(projectId, input)
-    setProject(prev => (prev ? { ...prev, ...updated } : prev))
+  useEffect(() => {
+    refreshAll().finally(() => setLoading(false))
+  }, [refreshAll])
+
+  function dismissConflict() {
+    setConflictMessage(null)
+  }
+
+  async function updateProject(input: Omit<UpdateProjectInput, 'version'>) {
+    if (!project) return
+    try {
+      const updated = await projectsApi.update(projectId, { ...input, version: project.version })
+      setProject(prev => (prev ? { ...prev, ...updated } : prev))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictMessage(err.message)
+        await refreshAll()
+        return
+      }
+      throw err
+    }
   }
 
   async function addMilestone(input: CreateMilestoneInput) {
@@ -67,9 +88,20 @@ export function ProjectProvider({
     setMilestones(prev => [...prev, m])
   }
 
-  async function updateMilestone(id: number, input: UpdateMilestoneInput) {
-    const updated = await milestonesApi.update(id, input)
-    setMilestones(prev => prev.map(m => m.id === id ? updated : m))
+  async function updateMilestone(id: number, input: Omit<UpdateMilestoneInput, 'version'>) {
+    const current = milestones.find(m => m.id === id)
+    if (!current) return
+    try {
+      const updated = await milestonesApi.update(id, { ...input, version: current.version })
+      setMilestones(prev => prev.map(m => m.id === id ? updated : m))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictMessage(err.message)
+        await refreshAll()
+        return
+      }
+      throw err
+    }
   }
 
   async function deleteMilestone(id: number) {
@@ -90,9 +122,20 @@ export function ProjectProvider({
     setTasks(prev => [...prev, t])
   }
 
-  async function updateTask(id: number, input: UpdateTaskInput) {
-    const updated = await tasksApi.update(id, input)
-    setTasks(prev => prev.map(t => t.id === id ? updated : t))
+  async function updateTask(id: number, input: Omit<UpdateTaskInput, 'version'>) {
+    const current = tasks.find(t => t.id === id)
+    if (!current) return
+    try {
+      const updated = await tasksApi.update(id, { ...input, version: current.version })
+      setTasks(prev => prev.map(t => t.id === id ? updated : t))
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictMessage(err.message)
+        await refreshAll()
+        return
+      }
+      throw err
+    }
   }
 
   async function deleteTask(id: number) {
@@ -141,6 +184,7 @@ export function ProjectProvider({
   return (
     <ProjectContext.Provider value={{
       project, projectId, milestones, tasks, members, loading,
+      conflictMessage, dismissConflict,
       selectedTaskId, setSelectedTaskId,
       updateProject,
       addMilestone, updateMilestone, deleteMilestone, reorderMilestone,
