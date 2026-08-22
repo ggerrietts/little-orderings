@@ -25,7 +25,10 @@ struct Subscription {
 }
 
 /// Notifies every eligible watcher of `project_id` (other than `actor_id`,
-/// the user who made the change) that the project changed.
+/// the user who made the change, and other than anyone whose
+/// `project_watches.last_seen_at` shows they're still actively viewing the
+/// project — see docs/superpowers/specs/2026-08-21-concurrent-usage-design.md §5)
+/// that the project changed.
 ///
 /// Must be called only after the triggering mutation's transaction commits —
 /// a slow or failed push send must never roll back the actual data change.
@@ -61,7 +64,10 @@ async fn notify_watchers_inner(pool: &SqlitePool, project_id: i64, event_tier: T
     };
 
     let watchers: Vec<Watcher> = match sqlx::query_as(
-        "SELECT user_id, tier FROM project_watches WHERE project_id = ? AND notified_at IS NULL",
+        "SELECT user_id, tier FROM project_watches
+         WHERE project_id = ?
+           AND notified_at IS NULL
+           AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-90 seconds'))",
     )
     .bind(project_id)
     .fetch_all(pool)
