@@ -56,6 +56,7 @@ export function TaskDetailModal() {
         <div className="p-6 space-y-4">
           {/* Title */}
           <input
+            key={`title-${task.id}-${task.version}`}
             type="text"
             aria-label="Title"
             defaultValue={task.title}
@@ -69,6 +70,7 @@ export function TaskDetailModal() {
 
           {/* Description */}
           <textarea
+            key={`description-${task.id}-${task.version}`}
             aria-label="Description"
             defaultValue={task.description ?? ''}
             onBlur={e => updateTask(task.id, {
@@ -121,6 +123,7 @@ export function TaskDetailModal() {
           <label className="block">
             <span className="text-xs text-muted block mb-1">Due date</span>
             <input
+              key={`due-date-${task.id}-${task.version}`}
               type="date"
               aria-label="Due date"
               defaultValue={task.due_date ?? ''}
