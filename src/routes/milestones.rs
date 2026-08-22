@@ -6,6 +6,7 @@ use axum::{
 };
 
 use sqlx::QueryBuilder;
+use std::collections::HashMap;
 
 use crate::{
     auth::AuthUser,
@@ -23,7 +24,7 @@ async fn fetch_milestone(
     milestone_id: i64,
 ) -> Result<MilestoneSummary, AppError> {
     sqlx::query_as(
-        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order,
+        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order, m.version,
                 (SELECT COUNT(*) FROM tasks WHERE milestone_id = m.id) as task_count
          FROM milestones m WHERE m.id = ?",
     )
@@ -43,7 +44,7 @@ pub async fn list_milestones(
     crate::auth::require_member(&state.pool, project_id, user.id).await?;
 
     let milestones: Vec<MilestoneSummary> = sqlx::query_as(
-        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order,
+        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order, m.version,
                 (SELECT COUNT(*) FROM tasks WHERE milestone_id = m.id) as task_count
          FROM milestones m
          WHERE m.project_id = ?
@@ -67,7 +68,7 @@ pub async fn create_milestone(
     let mut tx = state.pool.begin().await?;
 
     let (next_order,): (i64,) = sqlx::query_as(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM milestones WHERE project_id = ?",
+        "SELECT COALESCE(MAX(sort_order), 0) + 1000 FROM milestones WHERE project_id = ?",
     )
     .bind(project_id)
     .fetch_one(&mut *tx)
@@ -111,7 +112,7 @@ pub async fn update_milestone(
     crate::auth::require_writer(&state.pool, project_id, user.id).await?;
 
     let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
-        "UPDATE milestones SET updated_at = CURRENT_TIMESTAMP",
+        "UPDATE milestones SET updated_at = CURRENT_TIMESTAMP, version = version + 1",
     );
     if let Some(ref v) = payload.name {
         qb.push(", name = ").push_bind(v);
@@ -135,7 +136,11 @@ pub async fn update_milestone(
         Patch::Missing => {}
     }
     qb.push(" WHERE id = ").push_bind(milestone_id);
-    qb.build().execute(&state.pool).await?;
+    qb.push(" AND version = ").push_bind(payload.version);
+    let result = qb.build().execute(&state.pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::Conflict("This milestone was changed by someone else".to_string()));
+    }
 
     crate::notifications::notify_watchers(
         &state.pool,
@@ -183,36 +188,61 @@ pub async fn reorder_milestone(
 
     let mut tx = state.pool.begin().await?;
 
-    // Fetch all milestone IDs in this project (except the one being moved), in current order.
-    let mut ids: Vec<i64> = sqlx::query_as(
-        "SELECT id FROM milestones WHERE project_id = ? AND id != ? ORDER BY sort_order, id",
+    // Every milestone in the project, in current order, INCLUDING the one
+    // being moved — its current sort_order is one of the neighbor values
+    // we read below before deciding where to place it.
+    let siblings: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT id, sort_order FROM milestones WHERE project_id = ? ORDER BY sort_order, id",
     )
     .bind(project_id)
-    .bind(milestone_id)
     .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .map(|(id,)| id)
-    .collect();
+    .await?;
 
-    // Splice in the moved milestone at the requested position.
-    let pos = (payload.sort_order.max(0) as usize).min(ids.len());
-    ids.insert(pos, milestone_id);
+    let old_rank: HashMap<i64, i64> = siblings.iter().cloned().collect();
+    let mut ordered_ids: Vec<i64> = siblings
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| *id != milestone_id)
+        .collect();
 
-    // Renumber all milestones in the project contiguously.
-    for (i, id) in ids.iter().enumerate() {
-        sqlx::query("UPDATE milestones SET sort_order = ? WHERE id = ?")
-            .bind(i as i64)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+    let pos = (payload.sort_order.max(0) as usize).min(ordered_ids.len());
+    ordered_ids.insert(pos, milestone_id);
+
+    // Neighbor ranks around the newly-inserted position, read from the OLD
+    // (pre-write) values — safe, since the common case below writes only
+    // the moved row.
+    let before_rank = if pos > 0 { Some(old_rank[&ordered_ids[pos - 1]]) } else { None };
+    let after_rank = if pos + 1 < ordered_ids.len() { Some(old_rank[&ordered_ids[pos + 1]]) } else { None };
+
+    match crate::ranking::midpoint_rank(before_rank, after_rank) {
+        Some(rank) => {
+            // Common case: exactly one row written. Never touches `version` —
+            // reordering can never conflict with a concurrent content edit.
+            sqlx::query("UPDATE milestones SET sort_order = ? WHERE id = ?")
+                .bind(rank)
+                .bind(milestone_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        None => {
+            // Rare: no rank space left between these neighbors. Renumber the
+            // whole project's milestones with fresh, gapped ranks.
+            for (i, id) in ordered_ids.iter().enumerate() {
+                let rank = (i as i64 + 1) * crate::ranking::RANK_GAP;
+                sqlx::query("UPDATE milestones SET sort_order = ? WHERE id = ?")
+                    .bind(rank)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
     }
 
     tx.commit().await?;
 
     // Return the full refreshed list so the frontend can update in one round-trip.
     let milestones: Vec<MilestoneSummary> = sqlx::query_as(
-        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order,
+        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order, m.version,
                 (SELECT COUNT(*) FROM tasks WHERE milestone_id = m.id) as task_count
          FROM milestones m WHERE m.project_id = ? ORDER BY m.sort_order, m.id",
     )
