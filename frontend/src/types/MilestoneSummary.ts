@@ -3,4 +3,4 @@
 /**
  * Milestone row returned inside a project detail response.
  */
-export type MilestoneSummary = { id: number, name: string, description: string | null, status: string, target_date: string | null, due_date: string | null, sort_order: number, task_count: number, };
+export type MilestoneSummary = { id: number, name: string, description: string | null, status: string, target_date: string | null, due_date: string | null, sort_order: number, version: number, task_count: number, };

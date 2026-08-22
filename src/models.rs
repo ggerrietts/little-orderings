@@ -165,6 +165,8 @@ pub struct Project {
     pub name: String,
     pub description: Option<String>,
     pub status: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub version: i64,
     pub target_date: Option<String>,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
@@ -215,6 +217,8 @@ pub struct MilestoneSummary {
     #[cfg_attr(test, ts(type = "number"))]
     pub sort_order: i64,
     #[cfg_attr(test, ts(type = "number"))]
+    pub version: i64,
+    #[cfg_attr(test, ts(type = "number"))]
     pub task_count: i64,
 }
 
@@ -244,6 +248,7 @@ pub struct UpdateProjectRequest {
     #[serde(default)]
     pub target_date: Patch<String>,
     pub status: Option<ProjectStatus>,
+    pub version: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -296,6 +301,7 @@ pub struct UpdateMilestoneRequest {
     pub target_date: Patch<String>,
     #[serde(default)]
     pub due_date: Patch<String>,
+    pub version: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -322,6 +328,8 @@ pub struct Task {
     pub due_date: Option<String>,
     #[cfg_attr(test, ts(type = "number"))]
     pub sort_order: i64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub version: i64,
     #[cfg_attr(test, ts(type = "number"))]
     pub created_by: i64,
     pub created_at: Option<String>,
@@ -367,6 +375,7 @@ pub struct UpdateTaskRequest {
     pub due_date: Patch<String>,
     #[serde(default)]
     pub milestone_id: Patch<i64>,
+    pub version: i64,
 }
 
 #[derive(Debug, Deserialize)]

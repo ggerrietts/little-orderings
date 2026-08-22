@@ -10,6 +10,7 @@ pub enum AppError {
     Unauthorized,
     Forbidden,
     NotFound,
+    Conflict(String),
     BadRequest(String),
     Internal(String),
 }
@@ -20,6 +21,7 @@ impl IntoResponse for AppError {
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "Unauthorized".to_string()),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "Forbidden".to_string()),
             AppError::NotFound => (StatusCode::NOT_FOUND, "Not found".to_string()),
+            AppError::Conflict(msg) => (StatusCode::CONFLICT, msg),
             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
             AppError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
         };
@@ -33,6 +35,7 @@ impl std::fmt::Display for AppError {
             AppError::Unauthorized => write!(f, "Unauthorized"),
             AppError::Forbidden => write!(f, "Forbidden"),
             AppError::NotFound => write!(f, "Not found"),
+            AppError::Conflict(msg) => write!(f, "{}", msg),
             AppError::BadRequest(msg) => write!(f, "{}", msg),
             AppError::Internal(msg) => write!(f, "Internal error: {}", msg),
         }
