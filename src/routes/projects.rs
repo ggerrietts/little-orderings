@@ -68,7 +68,7 @@ pub async fn create_project(
     tx.commit().await?;
 
     let project: Project = sqlx::query_as(
-        "SELECT id, name, description, status, target_date, created_at, updated_at
+        "SELECT id, name, description, status, version, target_date, created_at, updated_at
          FROM projects WHERE id = ?",
     )
     .bind(project_id)
@@ -86,7 +86,7 @@ pub async fn get_project(
     crate::auth::require_member(&state.pool, project_id, user.id).await?;
 
     let project: Project = sqlx::query_as(
-        "SELECT id, name, description, status, target_date, created_at, updated_at
+        "SELECT id, name, description, status, version, target_date, created_at, updated_at
          FROM projects WHERE id = ?",
     )
     .bind(project_id)
@@ -95,7 +95,7 @@ pub async fn get_project(
     .ok_or(AppError::NotFound)?;
 
     let milestones: Vec<MilestoneSummary> = sqlx::query_as(
-        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order,
+        "SELECT m.id, m.name, m.description, m.status, m.target_date, m.due_date, m.sort_order, m.version,
                 (SELECT COUNT(*) FROM tasks WHERE milestone_id = m.id) as task_count
          FROM milestones m
          WHERE m.project_id = ?
@@ -117,6 +117,20 @@ pub async fn get_project(
     sqlx::query(
         "UPDATE project_watches SET notified_at = NULL
          WHERE project_id = ? AND user_id = ? AND notified_at IS NOT NULL",
+    )
+    .bind(project_id)
+    .bind(user.id)
+    .execute(&state.pool)
+    .await?;
+
+    // Presence heartbeat: piggybacks on every open/refresh of this page so
+    // notify_watchers can skip pushing to someone who's clearly still looking
+    // (see docs/superpowers/specs/2026-08-21-concurrent-usage-design.md §5).
+    // Unconditional and separate from the notified_at clear above — a no-op,
+    // not an error, for a user with no project_watches row at all.
+    sqlx::query(
+        "UPDATE project_watches SET last_seen_at = CURRENT_TIMESTAMP
+         WHERE project_id = ? AND user_id = ?",
     )
     .bind(project_id)
     .bind(user.id)
@@ -146,7 +160,7 @@ pub async fn update_project(
     }
 
     let mut qb = QueryBuilder::<sqlx::Sqlite>::new(
-        "UPDATE projects SET updated_at = CURRENT_TIMESTAMP",
+        "UPDATE projects SET updated_at = CURRENT_TIMESTAMP, version = version + 1",
     );
     if let Some(ref v) = payload.name {
         qb.push(", name = ").push_bind(v);
@@ -165,10 +179,14 @@ pub async fn update_project(
         qb.push(", status = ").push_bind(v.as_str());
     }
     qb.push(" WHERE id = ").push_bind(project_id);
-    qb.build().execute(&state.pool).await?;
+    qb.push(" AND version = ").push_bind(payload.version);
+    let result = qb.build().execute(&state.pool).await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::Conflict("This project was changed by someone else".to_string()));
+    }
 
     let project: Project = sqlx::query_as(
-        "SELECT id, name, description, status, target_date, created_at, updated_at
+        "SELECT id, name, description, status, version, target_date, created_at, updated_at
          FROM projects WHERE id = ?",
     )
     .bind(project_id)
@@ -338,5 +356,57 @@ mod tests {
     #[test]
     fn status_change_requires_owner_false_when_status_absent() {
         assert!(!status_change_requires_owner(&None::<ProjectStatus>));
+    }
+
+    async fn seed_project_with_milestone(pool: &sqlx::SqlitePool) -> i64 {
+        sqlx::query(
+            "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'alice', 'alice@example.com', 'hash')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO projects (id, name) VALUES (1, 'Test Project')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO project_members (project_id, user_id, role) VALUES (1, 1, 'owner')")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO milestones (id, project_id, name, sort_order) VALUES (1, 1, 'M1', 1000)")
+            .execute(pool)
+            .await
+            .unwrap();
+        1
+    }
+
+    /// `MilestoneSummary` carries a `version` column; a milestone query that
+    /// omits it fails at runtime with `ColumnNotFound` (sqlx::FromRow resolves
+    /// by name), turning every project-with-milestones fetch into a 500.
+    #[tokio::test]
+    async fn get_project_succeeds_when_project_has_a_milestone() {
+        let pool = crate::db::test_pool().await;
+        let project_id = seed_project_with_milestone(&pool).await;
+        let state = crate::AppState { pool: pool.clone() };
+        let user = crate::models::User {
+            id: 1,
+            username: "alice".to_string(),
+            email: "alice@example.com".to_string(),
+            password_hash: "hash".to_string(),
+            created_at: None,
+        };
+
+        let result = get_project(
+            crate::auth::AuthUser(user),
+            axum::extract::State(state),
+            axum::extract::Path(project_id),
+        )
+        .await;
+
+        assert!(
+            result.is_ok(),
+            "get_project should succeed for a project with a milestone, got {:?}",
+            result.err()
+        );
     }
 }

@@ -7,12 +7,12 @@ import type { MilestoneSummary, TaskWithAssignees } from '../types'
 
 const milestone: MilestoneSummary = {
   id: 10, name: 'M1', description: null, status: 'open',
-  target_date: null, due_date: null, sort_order: 0, task_count: 1,
+  target_date: null, due_date: null, sort_order: 0, version: 1, task_count: 1,
 }
 const task: TaskWithAssignees = {
   id: 100, project_id: 1, milestone_id: 10, title: 'Build login', description: 'Some details',
   status: 'todo', priority: 'normal', due_date: null,
-  sort_order: 0, created_by: 1, created_at: null, updated_at: null, assignees: [],
+  sort_order: 0, version: 1, created_by: 1, created_at: null, updated_at: null, assignees: [],
 }
 
 function makeCtx(overrides: Record<string, unknown> = {}) {
@@ -89,4 +89,51 @@ test('delete button calls deleteTask and closes modal', async () => {
   await user.click(screen.getByRole('button', { name: /^delete$/i }))
   await waitFor(() => expect(deleteTask).toHaveBeenCalledWith(100))
   expect(setSelectedTaskId).toHaveBeenCalledWith(null)
+})
+
+test('a version bump remounts the title field with the corrected value', async () => {
+  const user = userEvent.setup()
+  const { rerender } = render(
+    <ProjectContext.Provider value={makeCtx()}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+
+  const title = screen.getByLabelText('Title') as HTMLInputElement
+  await user.clear(title)
+  await user.type(title, 'My unsaved draft')
+  expect(title).toHaveValue('My unsaved draft')
+
+  const changedTask: TaskWithAssignees = { ...task, title: 'Changed elsewhere', version: 2 }
+  rerender(
+    <ProjectContext.Provider value={makeCtx({ tasks: [changedTask] })}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+
+  expect(screen.getByLabelText('Title')).toHaveValue('Changed elsewhere')
+})
+
+test('a background refresh with no version change does not touch an in-progress draft', async () => {
+  const user = userEvent.setup()
+  const { rerender } = render(
+    <ProjectContext.Provider value={makeCtx()}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+
+  const title = screen.getByLabelText('Title') as HTMLInputElement
+  await user.clear(title)
+  await user.type(title, 'My unsaved draft')
+
+  // Same task id, same version — simulates an unrelated background refresh
+  // (e.g. someone else edited the description, not the title).
+  const refreshedTask: TaskWithAssignees = { ...task, description: 'Updated elsewhere' }
+  rerender(
+    <ProjectContext.Provider value={makeCtx({ tasks: [refreshedTask] })}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+
+  expect(screen.getByLabelText('Title')).toHaveValue('My unsaved draft')
 })

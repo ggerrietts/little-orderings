@@ -3,6 +3,7 @@ mod db;
 mod error;
 mod models;
 mod notifications;
+mod ranking;
 mod routes;
 
 use axum::{

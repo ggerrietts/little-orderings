@@ -44,3 +44,15 @@ test('does not save a blank value', async () => {
   await user.keyboard('{Enter}')
   expect(onSave).not.toHaveBeenCalled()
 })
+
+test('an in-progress edit is not affected by the value prop changing underneath it', async () => {
+  const user = userEvent.setup()
+  const { rerender } = render(<InlineEdit value="hello" onSave={vi.fn()} />)
+  await user.click(screen.getByText('hello'))
+  await user.clear(screen.getByRole('textbox'))
+  await user.type(screen.getByRole('textbox'), 'draft')
+
+  rerender(<InlineEdit value="changed elsewhere" onSave={vi.fn()} />)
+
+  expect(screen.getByRole('textbox')).toHaveValue('draft')
+})

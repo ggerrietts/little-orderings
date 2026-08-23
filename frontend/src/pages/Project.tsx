@@ -20,7 +20,7 @@ const VIEWS: { id: ViewType; label: string }[] = [
 function ProjectContent() {
   const [searchParams, setSearchParams] = useSearchParams()
   const view = (searchParams.get('view') ?? 'list') as ViewType
-  const { project, projectId, loading, selectedTaskId } = useProject()
+  const { project, projectId, loading, selectedTaskId, conflictMessage, dismissConflict } = useProject()
   const [watchTier, setWatchTier] = useState<string | null>(null)
 
   useEffect(() => {
@@ -78,6 +78,21 @@ function ProjectContent() {
           </div>
         </div>
       </div>
+
+      {conflictMessage != null && (
+        <div className="px-8 py-3 bg-accent-subtle border-b border-border flex items-center justify-between">
+          <div className="max-w-6xl mx-auto w-full flex items-center justify-between">
+            <span className="text-sm text-accent-muted">{conflictMessage}</span>
+            <button
+              onClick={dismissConflict}
+              className="text-sm text-muted hover:text-text"
+              aria-label="Dismiss"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="px-8 py-4">
         <div className="max-w-6xl mx-auto">
