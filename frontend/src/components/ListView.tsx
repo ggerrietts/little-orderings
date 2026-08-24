@@ -349,14 +349,21 @@ function AddTaskRow({ milestoneId }: { milestoneId: number | null }) {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="px-4 py-2">
+    <form onSubmit={handleSubmit} className="flex items-center gap-2 px-4 py-2">
       <input
         type="text"
         placeholder="Add a task…"
         value={value}
         onChange={e => setValue(e.target.value)}
-        className="w-full bg-transparent text-sm text-muted placeholder:text-border-strong focus:outline-none"
+        className="flex-1 bg-transparent text-sm text-muted placeholder:text-border-strong focus:outline-none"
       />
+      <button
+        type="submit"
+        disabled={!value.trim()}
+        className="text-muted hover:text-accent-muted text-sm disabled:opacity-40 disabled:hover:text-muted"
+      >
+        + Add
+      </button>
     </form>
   )
 }

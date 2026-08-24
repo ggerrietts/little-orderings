@@ -135,3 +135,18 @@ test('adding a task in flat mode creates it with no milestone', async () => {
   await user.type(screen.getByPlaceholderText(/add a task/i), 'Flat task{Enter}')
   expect(addTask).toHaveBeenCalledWith({ title: 'Flat task' })
 })
+
+test('the add-task button is disabled until text is entered, then submits on click', async () => {
+  const user = userEvent.setup()
+  const addTask = vi.fn().mockResolvedValue(undefined)
+  renderList(makeCtx([m1], [], { addTask }))
+  const buttons = screen.getAllByRole('button', { name: '+ Add' })
+  expect(buttons[0]).toBeDisabled()
+
+  const inputs = screen.getAllByPlaceholderText(/add a task/i)
+  await user.type(inputs[0], 'New task')
+  expect(buttons[0]).toBeEnabled()
+
+  await user.click(buttons[0])
+  expect(addTask).toHaveBeenCalledWith({ title: 'New task', milestone_id: 10 })
+})
