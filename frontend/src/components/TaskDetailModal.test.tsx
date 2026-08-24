@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import { TaskDetailModal } from './TaskDetailModal'
@@ -136,4 +136,56 @@ test('a background refresh with no version change does not touch an in-progress 
   )
 
   expect(screen.getByLabelText('Title')).toHaveValue('My unsaved draft')
+})
+
+test('a successful title save flashes the field, then clears after ~900ms', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup()
+  const updateTask = vi.fn().mockResolvedValue(undefined)
+  render(
+    <ProjectContext.Provider value={makeCtx({ updateTask })}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+  const title = screen.getByLabelText('Title')
+  await user.clear(title)
+  await user.type(title, 'New title')
+  await user.tab()
+
+  await waitFor(() => expect(title.className).toContain('border-success'))
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(title.className).not.toContain('border-success')
+
+  vi.useRealTimers()
+})
+
+test('a rejected save does not flash the field', async () => {
+  const user = userEvent.setup()
+  const updateTask = vi.fn().mockRejectedValue(new Error('conflict'))
+  render(
+    <ProjectContext.Provider value={makeCtx({ updateTask })}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+  const title = screen.getByLabelText('Title')
+  await user.clear(title)
+  await user.type(title, 'New title')
+  await user.tab()
+
+  await waitFor(() => expect(updateTask).toHaveBeenCalled())
+  expect(title.className).not.toContain('border-success')
+})
+
+test('changing the status select also flashes its field', async () => {
+  const user = userEvent.setup()
+  const updateTask = vi.fn().mockResolvedValue(undefined)
+  render(
+    <ProjectContext.Provider value={makeCtx({ updateTask })}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+  const status = screen.getByLabelText(/status/i)
+  await user.selectOptions(status, 'blocked')
+  await waitFor(() => expect(status.className).toContain('border-success'))
 })
