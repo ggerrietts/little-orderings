@@ -7,6 +7,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { format, parseISO, isBefore, startOfToday } from 'date-fns'
+import { ChevronRight, GripVertical } from 'lucide-react'
 import { useProject } from '../contexts/ProjectContext'
 import { InlineEdit } from './InlineEdit'
 import type { MilestoneSummary, TaskWithAssignees } from '../types'
@@ -134,13 +135,13 @@ function MilestoneSection({
           {...listeners}
           className="cursor-grab text-border-strong hover:text-muted select-none"
         >
-          ⠿
+          <GripVertical size={16} />
         </span>
         <button
           onClick={() => setCollapsed(c => !c)}
           className="text-muted hover:text-text"
         >
-          {collapsed ? '▶' : '▼'}
+          <ChevronRight size={16} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />
         </button>
         <h3 className="font-semibold text-text flex-1">
           <InlineEdit
@@ -176,7 +177,7 @@ function NoMilestoneSection({ tasks }: { tasks: TaskWithAssignees[] }) {
           onClick={() => setCollapsed(c => !c)}
           className="text-muted hover:text-text"
         >
-          {collapsed ? '▶' : '▼'}
+          <ChevronRight size={16} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />
         </button>
         <h3 className="font-semibold text-text flex-1">No milestone</h3>
         <span className="text-xs text-muted">{tasks.length} tasks</span>
@@ -286,9 +287,9 @@ function SortableTaskRow({
       <span
         {...attributes}
         {...listeners}
-        className="cursor-grab text-border hover:text-muted opacity-0 group-hover:opacity-100"
+        className="cursor-grab text-border-strong hover:text-muted"
       >
-        ⠿
+        <GripVertical size={16} />
       </span>
       <input
         type="checkbox"

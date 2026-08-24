@@ -150,3 +150,24 @@ test('the add-task button is disabled until text is entered, then submits on cli
   await user.click(buttons[0])
   expect(addTask).toHaveBeenCalledWith({ title: 'New task', milestone_id: 10 })
 })
+
+test('drag handles are always visible (not hover-gated) and use the SVG grip icon', () => {
+  const { container } = renderList(makeCtx([m1], [t1]))
+  const handles = container.querySelectorAll('span.cursor-grab')
+  expect(handles.length).toBe(2) // one milestone handle, one task handle
+  handles.forEach(handle => {
+    expect(handle.className).not.toContain('opacity-0')
+    expect(handle.querySelector('svg.lucide-grip-vertical')).toBeInTheDocument()
+  })
+})
+
+test('milestone collapse chevron rotates between expanded and collapsed', async () => {
+  const user = userEvent.setup()
+  const { container } = renderList(makeCtx([m1], [t1]))
+  const collapseButton = screen.getAllByRole('button').find(b => b.querySelector('svg.lucide-chevron-right'))!
+
+  expect(collapseButton.querySelector('svg')!.getAttribute('class')).toContain('rotate-90') // expanded by default
+
+  await user.click(collapseButton)
+  expect(collapseButton.querySelector('svg')!.getAttribute('class')).not.toContain('rotate-90')
+})
