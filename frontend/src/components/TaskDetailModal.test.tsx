@@ -1,9 +1,13 @@
 import { render, screen, waitFor, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { vi } from 'vitest'
+import { afterEach, vi } from 'vitest'
 import { TaskDetailModal } from './TaskDetailModal'
 import { ProjectContext } from '../contexts/ProjectContext'
 import type { MilestoneSummary, TaskWithAssignees } from '../types'
+
+// Unconditional, so a mid-test failure in a fake-timer test cannot leak fake
+// timers into everything that runs after it.
+afterEach(() => vi.useRealTimers())
 
 const milestone: MilestoneSummary = {
   id: 10, name: 'M1', description: null, status: 'open',
@@ -141,7 +145,7 @@ test('a background refresh with no version change does not touch an in-progress 
 test('a successful title save flashes the field, then clears after ~900ms', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const user = userEvent.setup()
-  const updateTask = vi.fn().mockResolvedValue(undefined)
+  const updateTask = vi.fn().mockResolvedValue(true)
   render(
     <ProjectContext.Provider value={makeCtx({ updateTask })}>
       <TaskDetailModal />
@@ -156,13 +160,32 @@ test('a successful title save flashes the field, then clears after ~900ms', asyn
 
   await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
   expect(title.className).not.toContain('border-success')
-
-  vi.useRealTimers()
 })
 
 test('a rejected save does not flash the field', async () => {
   const user = userEvent.setup()
-  const updateTask = vi.fn().mockRejectedValue(new Error('conflict'))
+  // commit() logs unexpected save failures; silence the expected noise.
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const updateTask = vi.fn().mockRejectedValue(new Error('boom'))
+  render(
+    <ProjectContext.Provider value={makeCtx({ updateTask })}>
+      <TaskDetailModal />
+    </ProjectContext.Provider>
+  )
+  const title = screen.getByLabelText('Title')
+  await user.clear(title)
+  await user.type(title, 'New title')
+  await user.tab()
+
+  await waitFor(() => expect(updateTask).toHaveBeenCalled())
+  expect(title.className).not.toContain('border-success')
+  await waitFor(() => expect(errorSpy).toHaveBeenCalled())
+  errorSpy.mockRestore()
+})
+
+test('a 409 conflict (resolved false, not rejected) does not flash the field', async () => {
+  const user = userEvent.setup()
+  const updateTask = vi.fn().mockResolvedValue(false)
   render(
     <ProjectContext.Provider value={makeCtx({ updateTask })}>
       <TaskDetailModal />

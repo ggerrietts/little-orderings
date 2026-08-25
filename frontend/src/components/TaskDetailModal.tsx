@@ -19,6 +19,9 @@ export function TaskDetailModal() {
 
   useEffect(() => {
     setConfirmingDelete(false)
+    // Otherwise switching tasks within the ~900ms flash window shows a stale
+    // success flash on the newly-opened task's field.
+    setFlashing(new Set())
   }, [selectedTaskId])
 
   useEffect(() => {
@@ -55,17 +58,27 @@ export function TaskDetailModal() {
     }, 900))
   }
 
-  async function commit(field: string, updater: () => Promise<void>) {
+  // Only a genuine save flashes. `updateTask` resolves `false` on a version
+  // conflict (the typed value was discarded), which must read as a failure —
+  // `assignUser`/`unassignUser` resolve `undefined`, which still counts as
+  // success.
+  async function commit(field: string, updater: () => Promise<boolean | void>) {
+    let ok: boolean | void
     try {
-      await updater()
-    } catch {
+      ok = await updater()
+    } catch (err) {
+      console.error(`Failed to save ${field}:`, err)
       return
     }
+    if (ok === false) return
     flash(field)
   }
 
   function borderClass(field: string, base = 'border-border') {
-    return flashing.has(field) ? 'border-success ring-1 ring-success' : base
+    // `focus:border-success` is required: the onChange-driven fields are still
+    // focused when the flash fires, and `focus:border-accent` (specificity
+    // 0,2,0) would otherwise outrank a bare `border-success` (0,1,0).
+    return flashing.has(field) ? 'border-success focus:border-success ring-1 ring-success' : base
   }
 
   const assignedIds = new Set(task.assignees.map(a => a.user_id))
@@ -189,7 +202,7 @@ export function TaskDetailModal() {
           </label>
 
           {/* Assignees */}
-          <div className={`border rounded-lg p-2 -m-2 transition-colors duration-700 ${borderClass('assignees', 'border-transparent')}`}>
+          <div className={`border rounded-lg p-2 -mx-2 -mt-2 transition-colors duration-700 ${borderClass('assignees', 'border-transparent')}`}>
             <span className="text-xs text-muted block mb-2">Assignees</span>
             <div className="flex flex-wrap gap-2 mb-2">
               {task.assignees.map(a => (
