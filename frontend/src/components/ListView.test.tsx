@@ -163,11 +163,16 @@ test('drag handles are always visible (not hover-gated) and use the SVG grip ico
 
 test('milestone collapse chevron rotates between expanded and collapsed', async () => {
   const user = userEvent.setup()
-  const { container } = renderList(makeCtx([m1], [t1]))
-  const collapseButton = screen.getAllByRole('button').find(b => b.querySelector('svg.lucide-chevron-right'))!
+  renderList(makeCtx([m1], [t1]))
+  // Both the milestone section and the "No milestone" section render a
+  // collapse button, and both start expanded — the milestone's comes first.
+  const collapseButton = screen.getAllByRole('button', { name: 'Collapse section' })[0]
 
+  expect(collapseButton).toHaveAttribute('aria-expanded', 'true')
   expect(collapseButton.querySelector('svg')!.getAttribute('class')).toContain('rotate-90') // expanded by default
 
   await user.click(collapseButton)
+  expect(collapseButton).toHaveAttribute('aria-expanded', 'false')
+  expect(collapseButton).toHaveAccessibleName('Expand section')
   expect(collapseButton.querySelector('svg')!.getAttribute('class')).not.toContain('rotate-90')
 })

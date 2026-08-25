@@ -139,6 +139,8 @@ function MilestoneSection({
         </span>
         <button
           onClick={() => setCollapsed(c => !c)}
+          aria-label={collapsed ? 'Expand section' : 'Collapse section'}
+          aria-expanded={!collapsed}
           className="text-muted hover:text-text"
         >
           <ChevronRight size={16} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />
@@ -175,6 +177,8 @@ function NoMilestoneSection({ tasks }: { tasks: TaskWithAssignees[] }) {
       <div className="flex items-center gap-2 px-4 py-3">
         <button
           onClick={() => setCollapsed(c => !c)}
+          aria-label={collapsed ? 'Expand section' : 'Collapse section'}
+          aria-expanded={!collapsed}
           className="text-muted hover:text-text"
         >
           <ChevronRight size={16} className={`transition-transform ${collapsed ? '' : 'rotate-90'}`} />
@@ -282,7 +286,7 @@ function SortableTaskRow({
     <div
       ref={setNodeRef}
       style={style}
-      className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-raised group"
+      className="flex items-center gap-3 px-4 py-2.5 hover:bg-surface-raised"
     >
       <span
         {...attributes}
