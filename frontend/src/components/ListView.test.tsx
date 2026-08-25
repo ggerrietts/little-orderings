@@ -135,3 +135,44 @@ test('adding a task in flat mode creates it with no milestone', async () => {
   await user.type(screen.getByPlaceholderText(/add a task/i), 'Flat task{Enter}')
   expect(addTask).toHaveBeenCalledWith({ title: 'Flat task' })
 })
+
+test('the add-task button is disabled until text is entered, then submits on click', async () => {
+  const user = userEvent.setup()
+  const addTask = vi.fn().mockResolvedValue(undefined)
+  renderList(makeCtx([m1], [], { addTask }))
+  const buttons = screen.getAllByRole('button', { name: '+ Add' })
+  expect(buttons[0]).toBeDisabled()
+
+  const inputs = screen.getAllByPlaceholderText(/add a task/i)
+  await user.type(inputs[0], 'New task')
+  expect(buttons[0]).toBeEnabled()
+
+  await user.click(buttons[0])
+  expect(addTask).toHaveBeenCalledWith({ title: 'New task', milestone_id: 10 })
+})
+
+test('drag handles are always visible (not hover-gated) and use the SVG grip icon', () => {
+  const { container } = renderList(makeCtx([m1], [t1]))
+  const handles = container.querySelectorAll('span.cursor-grab')
+  expect(handles.length).toBe(2) // one milestone handle, one task handle
+  handles.forEach(handle => {
+    expect(handle.className).not.toContain('opacity-0')
+    expect(handle.querySelector('svg.lucide-grip-vertical')).toBeInTheDocument()
+  })
+})
+
+test('milestone collapse chevron rotates between expanded and collapsed', async () => {
+  const user = userEvent.setup()
+  renderList(makeCtx([m1], [t1]))
+  // Both the milestone section and the "No milestone" section render a
+  // collapse button, and both start expanded — the milestone's comes first.
+  const collapseButton = screen.getAllByRole('button', { name: 'Collapse section' })[0]
+
+  expect(collapseButton).toHaveAttribute('aria-expanded', 'true')
+  expect(collapseButton.querySelector('svg')!.getAttribute('class')).toContain('rotate-90') // expanded by default
+
+  await user.click(collapseButton)
+  expect(collapseButton).toHaveAttribute('aria-expanded', 'false')
+  expect(collapseButton).toHaveAccessibleName('Expand section')
+  expect(collapseButton.querySelector('svg')!.getAttribute('class')).not.toContain('rotate-90')
+})

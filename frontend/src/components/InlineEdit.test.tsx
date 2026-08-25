@@ -56,3 +56,8 @@ test('an in-progress edit is not affected by the value prop changing underneath 
 
   expect(screen.getByRole('textbox')).toHaveValue('draft')
 })
+
+test('shows a pencil affordance next to the value, even without hovering', () => {
+  const { container } = render(<InlineEdit value="hello" onSave={vi.fn()} />)
+  expect(container.querySelector('svg.lucide-pencil')).toBeInTheDocument()
+})

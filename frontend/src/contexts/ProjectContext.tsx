@@ -20,7 +20,7 @@ interface ProjectContextType {
   deleteMilestone: (id: number) => Promise<void>
   reorderMilestone: (id: number, sortOrder: number) => Promise<void>
   addTask: (input: CreateTaskInput) => Promise<void>
-  updateTask: (id: number, input: Omit<UpdateTaskInput, 'version'>) => Promise<void>
+  updateTask: (id: number, input: Omit<UpdateTaskInput, 'version'>) => Promise<boolean>
   deleteTask: (id: number) => Promise<void>
   reorderTask: (id: number, sortOrder: number, scoped: boolean) => Promise<void>
   assignUser: (taskId: number, userId: number) => Promise<void>
@@ -160,18 +160,22 @@ export function ProjectProvider({
     void refreshAll().catch(() => {})
   }
 
-  async function updateTask(id: number, input: Omit<UpdateTaskInput, 'version'>) {
+  // Resolves `true` only when the update actually landed. A 409 version
+  // conflict resolves `false` (the caller's value was discarded in favour of
+  // the server's) so callers can tell a real save from a silently-lost one.
+  async function updateTask(id: number, input: Omit<UpdateTaskInput, 'version'>): Promise<boolean> {
     const current = tasks.find(t => t.id === id)
-    if (!current) return
+    if (!current) return false
     try {
       const updated = await tasksApi.update(id, { ...input, version: current.version })
       setTasks(prev => prev.map(t => t.id === id ? updated : t))
       void refreshAll().catch(() => {})
+      return true
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setConflictMessage(err.message)
         await refreshAll()
-        return
+        return false
       }
       throw err
     }

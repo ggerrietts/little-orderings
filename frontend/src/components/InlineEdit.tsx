@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Pencil } from 'lucide-react'
 
 interface InlineEditProps {
   value: string
@@ -47,8 +48,9 @@ export function InlineEdit({ value, onSave, className }: InlineEditProps) {
   }
 
   return (
-    <span onClick={startEdit} className={`${className} hover:underline`} style={{ cursor: 'text' }}>
+    <span onClick={startEdit} className={`${className} inline-flex items-center gap-1 hover:underline`} style={{ cursor: 'text' }}>
       {value}
+      <Pencil size={12} className="text-border-strong" />
     </span>
   )
 }

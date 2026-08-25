@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useProject } from '../contexts/ProjectContext'
 
@@ -10,6 +10,8 @@ export function TaskDetailModal() {
   } = useProject()
 
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [flashing, setFlashing] = useState<Set<string>>(new Set())
+  const timeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   const task = selectedTaskId != null
     ? tasks.find(t => t.id === selectedTaskId) ?? null
@@ -17,6 +19,9 @@ export function TaskDetailModal() {
 
   useEffect(() => {
     setConfirmingDelete(false)
+    // Otherwise switching tasks within the ~900ms flash window shows a stale
+    // success flash on the newly-opened task's field.
+    setFlashing(new Set())
   }, [selectedTaskId])
 
   useEffect(() => {
@@ -27,11 +32,53 @@ export function TaskDetailModal() {
     return () => document.removeEventListener('keydown', onKey)
   }, [setSelectedTaskId])
 
+  useEffect(() => {
+    const timeouts = timeoutsRef.current
+    return () => { timeouts.forEach(t => clearTimeout(t)) }
+  }, [])
+
   if (!task) return null
 
   async function handleDelete() {
     await deleteTask(task!.id)
     setSelectedTaskId(null)
+  }
+
+  function flash(field: string) {
+    const existing = timeoutsRef.current.get(field)
+    if (existing) clearTimeout(existing)
+    setFlashing(prev => new Set(prev).add(field))
+    timeoutsRef.current.set(field, setTimeout(() => {
+      setFlashing(prev => {
+        const next = new Set(prev)
+        next.delete(field)
+        return next
+      })
+      timeoutsRef.current.delete(field)
+    }, 900))
+  }
+
+  // Only a genuine save flashes. `updateTask` resolves `false` on a version
+  // conflict (the typed value was discarded), which must read as a failure —
+  // `assignUser`/`unassignUser` resolve `undefined`, which still counts as
+  // success.
+  async function commit(field: string, updater: () => Promise<boolean | void>) {
+    let ok: boolean | void
+    try {
+      ok = await updater()
+    } catch (err) {
+      console.error(`Failed to save ${field}:`, err)
+      return
+    }
+    if (ok === false) return
+    flash(field)
+  }
+
+  function borderClass(field: string, base = 'border-border') {
+    // `focus:border-success` is required: the onChange-driven fields are still
+    // focused when the flash fires, and `focus:border-accent` (specificity
+    // 0,2,0) would otherwise outrank a bare `border-success` (0,1,0).
+    return flashing.has(field) ? 'border-success focus:border-success ring-1 ring-success' : base
   }
 
   const assignedIds = new Set(task.assignees.map(a => a.user_id))
@@ -61,11 +108,12 @@ export function TaskDetailModal() {
             aria-label="Title"
             defaultValue={task.title}
             onBlur={e => {
-              if (e.target.value.trim() && e.target.value.trim() !== task.title) {
-                updateTask(task.id, { title: e.target.value.trim() })
+              const value = e.target.value.trim()
+              if (value && value !== task.title) {
+                commit('title', () => updateTask(task.id, { title: value }))
               }
             }}
-            className="w-full bg-transparent text-text text-lg font-semibold border-b border-border focus:outline-none focus:border-accent pb-1"
+            className={`w-full bg-transparent text-text text-lg font-semibold border-b ${borderClass('title')} focus:outline-none focus:border-accent pb-1 transition-colors duration-700`}
           />
 
           {/* Description */}
@@ -73,12 +121,12 @@ export function TaskDetailModal() {
             key={`description-${task.id}-${task.version}`}
             aria-label="Description"
             defaultValue={task.description ?? ''}
-            onBlur={e => updateTask(task.id, {
+            onBlur={e => commit('description', () => updateTask(task.id, {
               description: e.target.value || null,
-            })}
+            }))}
             rows={3}
             placeholder="Add a description…"
-            className="w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border border-border focus:outline-none focus:border-accent resize-none placeholder:text-muted"
+            className={`w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border ${borderClass('description')} focus:outline-none focus:border-accent resize-none placeholder:text-muted transition-colors duration-700`}
           />
 
           {/* Status + Priority */}
@@ -88,10 +136,10 @@ export function TaskDetailModal() {
               <select
                 aria-label="Status"
                 value={task.status}
-                onChange={e => updateTask(task.id, {
+                onChange={e => commit('status', () => updateTask(task.id, {
                   status: e.target.value as Parameters<typeof updateTask>[1]['status'],
-                })}
-                className="w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border border-border focus:outline-none focus:border-accent"
+                }))}
+                className={`w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border ${borderClass('status')} focus:outline-none focus:border-accent transition-colors duration-700`}
               >
                 <option value="todo">Todo</option>
                 <option value="in_progress">In Progress</option>
@@ -106,10 +154,10 @@ export function TaskDetailModal() {
               <select
                 aria-label="Priority"
                 value={task.priority}
-                onChange={e => updateTask(task.id, {
+                onChange={e => commit('priority', () => updateTask(task.id, {
                   priority: e.target.value as Parameters<typeof updateTask>[1]['priority'],
-                })}
-                className="w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border border-border focus:outline-none focus:border-accent"
+                }))}
+                className={`w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border ${borderClass('priority')} focus:outline-none focus:border-accent transition-colors duration-700`}
               >
                 <option value="low">Low</option>
                 <option value="normal">Normal</option>
@@ -127,10 +175,10 @@ export function TaskDetailModal() {
               type="date"
               aria-label="Due date"
               defaultValue={task.due_date ?? ''}
-              onChange={e => updateTask(task.id, {
+              onChange={e => commit('due_date', () => updateTask(task.id, {
                 due_date: e.target.value || null,
-              })}
-              className="w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border border-border focus:outline-none focus:border-accent"
+              }))}
+              className={`w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border ${borderClass('due_date')} focus:outline-none focus:border-accent transition-colors duration-700`}
             />
           </label>
 
@@ -142,9 +190,9 @@ export function TaskDetailModal() {
               value={task.milestone_id ?? ''}
               onChange={e => {
                 const raw = e.target.value
-                updateTask(task.id, { milestone_id: raw === '' ? null : Number(raw) })
+                commit('milestone', () => updateTask(task.id, { milestone_id: raw === '' ? null : Number(raw) }))
               }}
-              className="w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border border-border focus:outline-none focus:border-accent"
+              className={`w-full bg-canvas text-text text-sm rounded-lg px-3 py-2 border ${borderClass('milestone')} focus:outline-none focus:border-accent transition-colors duration-700`}
             >
               <option value="">No milestone</option>
               {milestones.map(m => (
@@ -154,7 +202,7 @@ export function TaskDetailModal() {
           </label>
 
           {/* Assignees */}
-          <div>
+          <div className={`border rounded-lg p-2 -mx-2 -mt-2 transition-colors duration-700 ${borderClass('assignees', 'border-transparent')}`}>
             <span className="text-xs text-muted block mb-2">Assignees</span>
             <div className="flex flex-wrap gap-2 mb-2">
               {task.assignees.map(a => (
@@ -164,7 +212,7 @@ export function TaskDetailModal() {
                 >
                   {a.username}
                   <button
-                    onClick={() => unassignUser(task.id, a.user_id)}
+                    onClick={() => commit('assignees', () => unassignUser(task.id, a.user_id))}
                     className="text-muted hover:text-text ml-1"
                     aria-label={`Remove ${a.username}`}
                   >
@@ -178,7 +226,7 @@ export function TaskDetailModal() {
                 aria-label="Assign user"
                 value=""
                 onChange={e => {
-                  if (e.target.value) assignUser(task.id, Number(e.target.value))
+                  if (e.target.value) commit('assignees', () => assignUser(task.id, Number(e.target.value)))
                 }}
                 className="bg-canvas text-text text-sm rounded-lg px-3 py-2 border border-border focus:outline-none focus:border-accent"
               >

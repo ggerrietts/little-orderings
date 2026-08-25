@@ -148,7 +148,7 @@ test('a 409 on updateTask discards the draft, refetches, and surfaces a message'
   mockProjects.get.mockResolvedValueOnce(project)
   mockTasks.list.mockResolvedValueOnce([refreshedTask])
 
-  let updateTaskFn: ((id: number, input: Omit<client.UpdateTaskInput, 'version'>) => Promise<void>) | undefined
+  let updateTaskFn: ((id: number, input: Omit<client.UpdateTaskInput, 'version'>) => Promise<boolean>) | undefined
   let conflictMessage: string | null = null
 
   function Grabber() {
@@ -162,10 +162,14 @@ test('a 409 on updateTask discards the draft, refetches, and surfaces a message'
   render(<ProjectProvider projectId={1}><Grabber /></ProjectProvider>)
   await waitFor(() => screen.getByTestId('title'))
 
+  let result: boolean | undefined
   await act(async () => {
-    await updateTaskFn!(100, { title: 'My stale edit' })
+    result = await updateTaskFn!(100, { title: 'My stale edit' })
   })
 
+  // A conflict is not a save: the caller must be able to tell it apart from
+  // success (nothing may render a success affordance off this promise).
+  expect(result).toBe(false)
   await waitFor(() => expect(screen.getByTestId('title')).toHaveTextContent('Changed elsewhere'))
   expect(conflictMessage).toBe('This task was changed by someone else')
 })
